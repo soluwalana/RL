@@ -452,6 +452,56 @@ class TestModelForward:
             torch.zeros_like(processed_inputs_no_flash.input_ids),
         )
 
+    @pytest.mark.parametrize(
+        ("media", "with_labels", "raises"),
+        [
+            ({"pixel_values": torch.randn(2, 3, 224, 224)}, False, True),
+            ({"image_grid_thw": torch.tensor([[1, 2, 2]])}, False, True),
+            ({"pixel_values": torch.randn(2, 3, 224, 224)}, True, False),
+            ({"pixel_values": torch.empty(0, 3, 224, 224)}, False, False),
+        ],
+        ids=[
+            "pixels-without-labels",
+            "grid-without-labels",
+            "with-labels",
+            "no-images",
+        ],
+    )
+    def test_forward_requires_mm_token_type_ids_with_media(
+        self, media, with_labels, raises
+    ):
+        """A model that reads modality labels must not get images without them."""
+
+        class LabelReadingVlm(torch.nn.Module):  # names them, like Qwen3-VL and Gemma 4
+            def forward(
+                self,
+                input_ids,
+                attention_mask=None,
+                position_ids=None,
+                use_cache=False,
+                pixel_values=None,
+                image_grid_thw=None,
+                mm_token_type_ids=None,
+                **kwargs,
+            ):
+                return MagicMock(logits=torch.randn(2, 64, 1000))
+
+        labels = {"mm_token_type_ids": torch.zeros(2, 64, dtype=torch.long)}
+        processed_inputs = ProcessedInputs(
+            input_ids=torch.randint(0, 1000, (2, 64)),
+            seq_len=64,
+            attention_mask=torch.ones(2, 64, dtype=torch.bool),
+            position_ids=None,
+            flash_attn_kwargs={},
+            vlm_kwargs={**media, **(labels if with_labels else {})},
+        )
+
+        if raises:
+            with pytest.raises(ValueError, match="without `mm_token_type_ids`"):
+                _prepare_cp1(LabelReadingVlm(), processed_inputs)
+        else:
+            _prepare_cp1(LabelReadingVlm(), processed_inputs)
+
     def test_forward_omits_mm_token_type_ids_for_non_gemma4(
         self, mock_model, processed_inputs_no_flash
     ):

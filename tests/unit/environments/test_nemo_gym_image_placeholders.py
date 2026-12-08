@@ -16,8 +16,11 @@ import pytest
 import torch
 from PIL import Image
 
+from nemo_rl.algorithms.grpo import add_grpo_token_loss_masks_and_generation_logprobs
+from nemo_rl.data.llm_message_utils import batched_message_log_to_flat_message
 from nemo_rl.data.multimodal_utils import (
     attach_image_model_inputs_to_message,
+    per_token_multimodal_schema,
     uses_image_placeholder,
 )
 from nemo_rl.environments.nemotron_utils import NEMOTRON_VIDEO_PROCESSOR_NAMES
@@ -152,9 +155,15 @@ class ChatTemplateVisionProcessor:
     image_processor = _ImageProcessor()
     tokenizer = _Tokenizer()
 
-    def __init__(self, image_token_ids: list[int]):
+    def __init__(self, image_token_ids: list[int], *, declares_mm_token_type_ids=False):
         self._image_token_ids = image_token_ids
         self.messages = None
+        if declares_mm_token_type_ids:
+            # Like Qwen3-VL on transformers 5.x: the model needs per-token modality labels.
+            self.model_input_names = [*self.model_input_names, "mm_token_type_ids"]
+            self.create_mm_token_type_ids = lambda rows: [
+                [1 if token == 99 else 0 for token in row] for row in rows
+            ]
 
     def apply_chat_template(
         self, messages, *, tokenize, add_generation_prompt, return_tensors, return_dict
@@ -165,16 +174,28 @@ class ChatTemplateVisionProcessor:
         assert return_dict is True
         self.messages = messages
         count = len(messages[0]["content"])
-        return {
+        processed = {
             "input_ids": torch.tensor([self._image_token_ids]),
             "pixel_values": torch.ones(count, 3),
             "image_grid_thw": torch.tensor([[1, 2, 2]] * count),
         }
+        if "mm_token_type_ids" in self.model_input_names:
+            # Labels of the synthetic image-only prompt; they must not reach the message.
+            processed["mm_token_type_ids"] = torch.ones(1, len(self._image_token_ids))
+        return processed
 
 
-def test_chat_template_processor_attaches_packed_tensors_from_pil_content():
-    """A processor outside the Nemotron allowlist reads images from message content."""
-    processor = ChatTemplateVisionProcessor([99, 99])
+@pytest.mark.parametrize("declares_mm_token_type_ids", [False, True])
+def test_chat_template_processor_attaches_packed_tensors_from_pil_content(
+    declares_mm_token_type_ids,
+):
+    """A processor outside the Nemotron allowlist reads images from message content.
+
+    When its model needs modality labels, they are built from the message's own tokens.
+    """
+    processor = ChatTemplateVisionProcessor(
+        [99, 99], declares_mm_token_type_ids=declares_mm_token_type_ids
+    )
     message = {"role": "user", "content": "", "token_ids": torch.tensor([1, 99, 99, 2])}
     images = _images(2)
 
@@ -187,6 +208,35 @@ def test_chat_template_processor_attaches_packed_tensors_from_pil_content():
     assert "input_ids" not in message
     assert message["pixel_values"].as_tensor() is not None
     assert message["image_grid_thw"].as_tensor() is not None
+    if declares_mm_token_type_ids:
+        assert message["mm_token_type_ids"].tolist() == [0, 1, 1, 0]
+        assert message["mm_token_type_ids"].dtype == message["token_ids"].dtype
+    else:
+        assert "mm_token_type_ids" not in message
+
+
+def test_grpo_flattens_mm_token_type_ids_across_image_and_text_turns():
+    """Text-only turns get text labels, so the flattened labels line up with the tokens."""
+    processor = ChatTemplateVisionProcessor([99, 99], declares_mm_token_type_ids=True)
+    user = {"role": "user", "content": "", "token_ids": torch.tensor([1, 99, 99, 2])}
+    attach_image_model_inputs_to_message(user, images=_images(2), processor=processor)
+    assistant = {
+        "role": "assistant",
+        "content": "red",
+        "token_ids": torch.tensor([7, 8]),
+        "generation_logprobs": torch.zeros(2),
+    }
+    message_logs = [[user, assistant]]
+
+    add_grpo_token_loss_masks_and_generation_logprobs(
+        message_logs, per_token_multimodal_schema(processor)
+    )
+    flat, _ = batched_message_log_to_flat_message(
+        message_logs, pad_value_dict={"token_ids": 0}
+    )
+
+    assert flat["mm_token_type_ids"].tolist() == [[0, 1, 1, 0, 0, 0]]
+    assert flat["mm_token_type_ids"].shape == flat["token_ids"].shape
 
 
 def test_chat_template_processor_rejects_an_image_token_count_mismatch():
