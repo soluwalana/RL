@@ -1860,11 +1860,12 @@ def attach_image_model_inputs_to_message(
 def attach_processor_mm_token_type_ids(message: dict[str, Any], processor: Any) -> None:
     """Label the rollout's own tokens by modality for processors whose model needs it.
 
-    Qwen-VL models place image tokens on a grid (M-RoPE) and need to know which
-    tokens are media: ``0`` text, ``1`` image, ``2`` video, as the processor's
-    ``create_mm_token_type_ids`` assigns them. The labels the processor returned
-    above describe the synthetic image-only prompt, not this message, so they are
-    rebuilt from the message's ``token_ids``.
+    The labels say which tokens are media: ``0`` text, ``1`` image, ``2`` video, as
+    the processor's ``create_mm_token_type_ids`` assigns them. Qwen-VL models
+    (including Qwen3-VL-MoE) need them to place image tokens on a grid (M-RoPE) and
+    raise without them; Gemma 4 uses them to let image tokens attend to each other
+    both ways. The labels the processor returned above describe the synthetic
+    image-only prompt, not this message, so they are rebuilt from its ``token_ids``.
     """
     token_ids = message.get("token_ids")
     create = getattr(processor, "create_mm_token_type_ids", None)

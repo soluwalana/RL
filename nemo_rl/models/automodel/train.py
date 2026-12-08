@@ -67,6 +67,7 @@ from nemo_rl.models.automodel.data import (
     ProcessedMicrobatch,
     drop_explicit_only_kwargs_not_in_forward,
     filter_multimodal_kwargs_for_model,
+    require_mm_token_type_ids_with_media,
 )
 from nemo_rl.models.automodel.router_replay import (
     ReplayGate,
@@ -119,6 +120,9 @@ def _build_model_batch(
             filter_multimodal_kwargs_for_model(model, processed_inputs.vlm_kwargs)
         )
         model_batch.pop("flash_attn_kwargs", None)
+        # Before the Gemma 4 fallback below, which zero-fills the labels for
+        # text-only batches and would hide labels lost from an image batch.
+        require_mm_token_type_ids_with_media(model, model_batch)
 
     is_gemma3 = isinstance(model, Gemma3ForCausalLM) or isinstance(
         model, Gemma3ForConditionalGeneration

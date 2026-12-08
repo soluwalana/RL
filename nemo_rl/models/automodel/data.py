@@ -66,6 +66,48 @@ def drop_explicit_only_kwargs_not_in_forward(
             kwargs.pop(key, None)
 
 
+_MEDIA_INPUT_KWARGS = (
+    "pixel_values",
+    "pixel_values_videos",
+    "image_grid_thw",
+    "video_grid_thw",
+)
+
+
+@cache
+def _forward_names(model_type: type[nn.Module], name: str) -> bool:
+    """Return whether ``forward`` names ``name`` explicitly, ``**kwargs`` aside."""
+    try:
+        return name in inspect.signature(model_type.forward).parameters
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def require_mm_token_type_ids_with_media(
+    model: nn.Module, model_batch: dict[str, Any]
+) -> None:
+    """Refuse image or video inputs without modality labels for a model that reads them.
+
+    Qwen-VL needs ``mm_token_type_ids`` to place image tokens on its grid and raises
+    without them. Gemma 4 uses them for two-way attention among image tokens and,
+    without them, silently attends one way. Text-only batches are left alone.
+    """
+    if "mm_token_type_ids" in model_batch or not _forward_names(
+        type(model), "mm_token_type_ids"
+    ):
+        return
+    if any(
+        isinstance(value, torch.Tensor) and value.numel() > 0
+        for value in (model_batch.get(key) for key in _MEDIA_INPUT_KWARGS)
+    ):
+        raise ValueError(
+            f"{type(model).__name__} received image or video inputs without "
+            "`mm_token_type_ids`, the per-token labels that mark media tokens. "
+            "The data path that built this batch dropped them; training on it "
+            "would give image tokens wrong positions or attention."
+        )
+
+
 def _all_image_sizes_equal(imgs_sizes: torch.Tensor) -> bool:
     """Return True if every image in the batch has the same (height, width)."""
     if imgs_sizes.ndim != 2 or imgs_sizes.shape[0] <= 1:
