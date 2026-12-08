@@ -83,7 +83,11 @@ from nemo_rl.data.llm_message_utils import (
     batched_message_log_to_flat_message,
     get_keys_from_message_log,
 )
-from nemo_rl.data.multimodal_utils import PACKED_MULTIMODAL_FIELDS, PackedTensor
+from nemo_rl.data.multimodal_utils import (
+    PACKED_MULTIMODAL_FIELDS,
+    PackedTensor,
+    per_token_multimodal_schema,
+)
 from nemo_rl.data.utils import (
     extract_necessary_env_names,
     load_dataloader_state,
@@ -4179,7 +4183,8 @@ def _grpo_train_impl(
                     metrics["num_mask_sample_filtered"] = num_mask_sample_filtered
 
                     add_grpo_token_loss_masks_and_generation_logprobs(
-                        repeated_batch["message_log"]
+                        repeated_batch["message_log"],
+                        per_token_multimodal_schema(processor),
                     )
 
                     # Convert updated LLMMessageLogType to FlatMessagesType for training
@@ -6056,7 +6061,8 @@ def async_grpo_train(
                     # Only unmask assistant messages that were actually generated (have generation_logprobs),
                     # not assistant messages that were part of the prompt history
                     add_grpo_token_loss_masks_and_generation_logprobs(
-                        repeated_batch["message_log"]
+                        repeated_batch["message_log"],
+                        per_token_multimodal_schema(processor),
                     )
 
                     # Convert to flat format for training
