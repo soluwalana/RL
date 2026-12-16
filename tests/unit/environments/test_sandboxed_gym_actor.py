@@ -24,11 +24,6 @@ from types import SimpleNamespace
 from sandboxed_gym.ray.broker_actor import RayEpisodeBroker
 
 import pytest
-from sandboxed_gym.host.entrypoint import (
-    DEFAULT_GYM_WRITABLE_SRC,
-    gym_host_script_path,
-    gym_host_runtime_path,
-)
 
 
 def _sandbox_block():
@@ -120,36 +115,15 @@ def test_build_sandbox_global_config_honors_configured_port_range():
     assert global_config["port_range_high"] == 41100
 
 
-def test_build_serve_config_names_the_training_image_entrypoint():
-    """The package defaults to the runtime image's CMD; the training image has none."""
-    from nemo_rl.environments.sandbox.nemo_gym_actor import (
-        NEMO_RL_IMAGE_GIT_ROOT,
-        SANDBOXED_GYM_ACTOR_VENV,
-        build_serve_config,
-        nemo_rl_gym_host_entrypoint,
-    )
+def test_build_serve_config_leaves_an_unset_entrypoint_to_the_image():
+    """The runtime image's own CMD starts the Gym host."""
+    from nemo_rl.environments.sandbox.nemo_gym_actor import build_serve_config
 
     serve_cfg = build_serve_config(_actor_cfg(), _sandboxed_config())
 
-    assert serve_cfg.sandbox.entrypoint == nemo_rl_gym_host_entrypoint()
-    assert serve_cfg.sandbox.entrypoint == [
-        "/bin/sh",
-        gym_host_script_path(git_root=NEMO_RL_IMAGE_GIT_ROOT),
-        SANDBOXED_GYM_ACTOR_VENV,
-        NEMO_RL_IMAGE_GIT_ROOT,
-        DEFAULT_GYM_WRITABLE_SRC,
-        gym_host_runtime_path(git_root=NEMO_RL_IMAGE_GIT_ROOT),
-    ]
-
-
-def test_sandboxed_gym_actor_venv_tracks_the_actor_fqn():
-    """Ray names the worker venv after the FQN, and the sandbox runs out of that path."""
-    from nemo_rl.environments.sandbox.nemo_gym_actor import (
-        SANDBOXED_GYM_ACTOR_FQN,
-        SANDBOXED_GYM_ACTOR_VENV,
-    )
-
-    assert SANDBOXED_GYM_ACTOR_VENV.endswith(f"/{SANDBOXED_GYM_ACTOR_FQN}")
+    assert serve_cfg.sandbox.entrypoint is None
+    # Nor does it carry this image's uv locations into another image.
+    assert serve_cfg.host_env == {}
 
 
 def test_build_serve_config_preserves_a_configured_entrypoint():

@@ -23,18 +23,13 @@ postprocessing behind :class:`~nemo_rl.environments.interfaces.EnvironmentInterf
 
 import asyncio
 import logging
-import os
 from collections import Counter
 from collections.abc import AsyncGenerator, Mapping
 from functools import partial
 from typing import Any, NotRequired
 
 import ray
-from sandboxed_gym.host.entrypoint import default_gym_host_entrypoint
-from sandboxed_gym.host.models import (
-    NemoGymSandboxedConfig,
-    uv_env_passthrough,
-)
+from sandboxed_gym.host.models import NemoGymSandboxedConfig
 from sandboxed_gym.orchestrator import (
     SandboxedGymOrchestrator,
     SandboxedGymSession,
@@ -67,11 +62,6 @@ LOGGER.setLevel(logging.INFO)
 SANDBOXED_GYM_ACTOR_FQN = (
     "nemo_rl.environments.sandbox.nemo_gym_actor.SandboxedGymActor"
 )
-
-NEMO_RL_IMAGE_GIT_ROOT = "/opt/nemo-rl"
-# Ray names a worker venv after the actor FQN, so renaming the actor without moving this
-# path leaves the sandbox executing from a directory that does not exist.
-SANDBOXED_GYM_ACTOR_VENV = f"/opt/ray_venvs/{SANDBOXED_GYM_ACTOR_FQN}"
 
 
 class SandboxedGymActorConfig(NemoGymConfig):
@@ -110,32 +100,17 @@ def build_sandbox_global_config(cfg: SandboxedGymActorConfig) -> dict[str, Any]:
     return global_config
 
 
-def nemo_rl_gym_host_entrypoint() -> list[str]:
-    """Entrypoint that starts the Gym host inside the NeMo-RL training image.
-
-    The package defaults ``venv`` to its own actor's Ray venv, which does not exist in this
-    image. Resolving the script and runtime paths against this process's install is correct
-    only because the actor and the sandbox run the same image.
-    """
-    return default_gym_host_entrypoint(
-        venv=os.environ.get("SANDBOXED_GYM_VENV") or SANDBOXED_GYM_ACTOR_VENV,
-        git_root=NEMO_RL_IMAGE_GIT_ROOT,
-    )
-
-
 def build_serve_config(
     cfg: SandboxedGymActorConfig, sandboxed: NemoGymSandboxedConfig
 ) -> SandboxedGymServeConfig:
-    """Translate the NeMo-RL actor config into the package's serve config."""
+    """Translate the NeMo-RL actor config into the package's serve config.
+
+    An unset ``sandbox.entrypoint`` stays unset, so the runtime image's own CMD starts
+    the Gym host. The host gets none of this process's uv locations either: the runtime
+    image is not this image and sets its own.
+    """
     sandbox = sandboxed.sandbox
     assert sandbox is not None
-
-    if not sandbox.entrypoint:
-        # The package leaves this unset so a runtime image's own CMD starts the host; the
-        # training image has no such CMD.
-        sandbox = sandbox.model_copy(
-            update={"entrypoint": nemo_rl_gym_host_entrypoint()}
-        )
 
     return SandboxedGymServeConfig(
         job_id=sandboxed.job_id,
@@ -145,7 +120,6 @@ def build_serve_config(
         sandbox=sandbox,
         episode_broker=dict(sandboxed.episode_broker),
         gym_global_config=build_sandbox_global_config(cfg),
-        host_env=uv_env_passthrough(),
         policy_base_urls=tuple(str(url) for url in (cfg.get("base_urls") or []) if url),
     )
 
